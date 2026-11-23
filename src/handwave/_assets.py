@@ -20,13 +20,11 @@ CDN = "https://cdn.jsdelivr.net/npm"
 # Exact versions, so the cache never mixes files from different releases.
 PACKAGES = {
     "hands": "0.4.1675469240",
-    "camera_utils": "0.3.1675466862",
     "drawing_utils": "0.3.1675466124",
 }
 
 # File name (as requested by the browser) -> npm package it comes from.
 ASSETS = {
-    "camera_utils.js": "camera_utils",
     "drawing_utils.js": "drawing_utils",
     "hands.js": "hands",
     "hands.binarypb": "hands",

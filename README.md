@@ -89,6 +89,8 @@ Build on the relative values (`dx`, `dtheta` and friends) rather than `x` and `y
 
 `widget.clutched_hands` lists the hands that are clutching right now, and can be observed like any other trait.
 
+`widget.frame_width` and `widget.frame_height` give the size of the frames the hands are tracked in (set by `resolution`, in the preview's shape), once the camera has started. `x` and `y` are fractions of it, so to put `y` in frame widths like `dy`, multiply it by `frame_height / frame_width`.
+
 ### Landmarks
 
 If you'd rather work with the raw hand tracking, `widget.hands` is a list of pandas data frames, one per hand, with MediaPipe's 21 landmarks; `widget.hand` is just the first. Each has `.attrs["handedness"]` and `.attrs["handedness_score"]`. (Left and Right can come out swapped, depending on whether your camera mirrors its video.)
@@ -101,7 +103,9 @@ If you'd rather work with the raw hand tracking, `widget.hands` is a list of pan
 | `model_complexity` | 1 | 0 is faster, 1 is more accurate. |
 | `min_detection_confidence` | 0.5 | |
 | `min_tracking_confidence` | 0.5 | |
-| `width`, `height` | 640, 480 | Size of the video stream, in pixels. |
+| `width` | 640 | Width of the preview, in pixels. |
+| `height` | `None` | Height of the preview, in pixels. If it's `None`, the preview takes the camera's own shape. Otherwise the camera's picture is cropped (never stretched) to that shape, and hands outside the crop aren't tracked. |
+| `resolution` | `"low"` | Size of the frames hands are tracked in, whatever the preview's size: `"low"` is 640 pixels wide, `"high"` 1280. Try `"high"` if you'll be standing far from the camera; some cameras run at a lower frame rate there, which makes gestures laggier. |
 | `frame_of_reference` | `"image"` | Landmark origin: the image corner, or `"world"` for the center of the hand. |
 | `precision` | 3 | Decimal places for landmark coordinates. |
 | `pinch_engage_threshold` | 0.25 | Pinch ratio below which a pinch engages. |

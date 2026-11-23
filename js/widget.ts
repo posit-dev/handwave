@@ -1,6 +1,5 @@
 // Type-only: the MediaPipe scripts themselves are loaded at runtime (see
 // assets.ts) and expose these APIs as globals on `window`.
-import type * as CameraUtils from "@mediapipe/camera_utils";
 import type * as DrawingUtils from "@mediapipe/drawing_utils";
 import type * as Hands from "@mediapipe/hands";
 
@@ -15,11 +14,11 @@ import {
   ReelVisual,
 } from "./gestures";
 
-type MediaPipe = typeof CameraUtils & typeof DrawingUtils & typeof Hands;
+type MediaPipe = typeof DrawingUtils & typeof Hands;
 
 async function loadMediaPipe(model: AssetModel): Promise<MediaPipe> {
   await Promise.all(
-    ["hands.js", "camera_utils.js", "drawing_utils.js"].map((name) =>
+    ["hands.js", "drawing_utils.js"].map((name) =>
       loadScript(model, name)
     )
   );
@@ -27,6 +26,41 @@ async function loadMediaPipe(model: AssetModel): Promise<MediaPipe> {
 }
 
 import "./widget.css";
+
+/** Width of the frames hand tracking sees, for each `resolution`. */
+const TRACKING_WIDTHS = { low: 640, high: 1280 };
+
+/**
+ * Ask the camera for frames that cover `width` x `height` (or `width` wide,
+ * if `height` is null) in the sensor's own shape.
+ *
+ * Asking for the target width and height directly isn't enough: some cameras
+ * offer a 4:3 mode that squashes a 16:9 sensor (the OBSBOT Meet 2's 640x480,
+ * for one), and the browser will happily pick it. The largest mode a camera
+ * offers is the whole sensor, so ask for that shape, big enough to crop the
+ * target size out of.
+ */
+async function requestFrameSize(
+  track: MediaStreamTrack,
+  width: number,
+  height: number | null
+): Promise<void> {
+  const caps = track.getCapabilities?.();
+  const sensorAspect =
+    caps?.width?.max && caps?.height?.max ? caps.width.max / caps.height.max : undefined;
+  if (!sensorAspect) return;
+  // A target narrower than the sensor needs the full target height.
+  const w = height && width / height < sensorAspect ? height * sensorAspect : width;
+  try {
+    await track.applyConstraints({
+      width: { ideal: Math.round(w) },
+      height: { ideal: Math.round(w / sensorAspect) },
+    });
+  } catch (err) {
+    console.warn("handwave: couldn't set the camera's frame size", err);
+  }
+  console.info("handwave: camera frames are", track.getSettings());
+}
 
 interface Point {
   x: number;
@@ -44,7 +78,10 @@ interface WidgetModel extends AssetModel {
   get(key: "precision"): number;
   get(key: "debug"): boolean;
   get(key: "width"): number;
-  get(key: "height"): number;
+  get(key: "height"): number | null;
+  get(key: "resolution"): "low" | "high";
+  get(key: "frame_width"): number;
+  get(key: "frame_height"): number;
   get(key: "hands_data"): any;
   get(key: "is_tracking"): boolean;
   get(key: "camera_active"): boolean;
@@ -109,8 +146,60 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
 
   let canvasEl = document.createElement("canvas");
   canvasEl.className = "hand-tracking-canvas";
+  // Until the first frame arrives and gives the real shape.
   canvasEl.width = model.get("width");
-  canvasEl.height = model.get("height");
+  canvasEl.height = model.get("height") ?? Math.round((model.get("width") * 3) / 4);
+
+  // The frames hand tracking sees: the camera's frames scaled to the
+  // tracking width for `resolution`, and center-cropped to the preview's
+  // shape if `height` is set. The preview shows these frames scaled to
+  // `width`. Cropping before MediaPipe (rather than only in the preview)
+  // keeps the landmarks, the preview and the reported frame size in
+  // agreement, and means a hand cropped out of the preview can't drive
+  // gestures.
+  let frameEl = document.createElement("canvas");
+  let frameCtx = frameEl.getContext("2d")!;
+
+  /** The tracking frame size to ask the camera for (height null: any). */
+  function trackingSize(): { width: number; height: number | null } {
+    const width = TRACKING_WIDTHS[model.get("resolution")] ?? TRACKING_WIDTHS.low;
+    const previewHeight = model.get("height");
+    return {
+      width,
+      height: previewHeight ? Math.round((width * previewHeight) / model.get("width")) : null,
+    };
+  }
+
+  /** Draw the current video frame into frameEl; false if there's none yet. */
+  function grabFrame(): boolean {
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    if (videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !vw || !vh) {
+      return false;
+    }
+    const previewWidth = model.get("width");
+    const aspect = (model.get("height") ?? (previewWidth * vh) / vw) / previewWidth;
+    const width = trackingSize().width;
+    const height = Math.round(width * aspect);
+    // Assigning a canvas dimension clears it, so only do it on a change.
+    const resize = (c: HTMLCanvasElement, w: number, h: number) => {
+      if (c.width !== w) c.width = w;
+      if (c.height !== h) c.height = h;
+    };
+    resize(frameEl, width, height);
+    resize(canvasEl, previewWidth, Math.round(previewWidth * aspect));
+    if (model.get("frame_width") !== width || model.get("frame_height") !== height) {
+      model.set("frame_width", width);
+      model.set("frame_height", height);
+      model.save_changes();
+    }
+    // The largest centered region of the video with the frame's shape.
+    const scale = Math.min(vw / width, vh / height);
+    const sw = width * scale;
+    const sh = height * scale;
+    frameCtx.drawImage(videoEl, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, width, height);
+    return true;
+  }
 
   let debugInfo = document.createElement("div");
   debugInfo.className = "hand-tracking-debug";
@@ -194,12 +283,8 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
       label: flipHand(results.multiHandedness?.[i]?.label ?? "Right"),
       landmarks,
     }));
-    // MediaPipe normalizes landmarks by the camera frame's actual size,
-    // which can differ from the requested width/height.
-    const aspect =
-      videoEl.videoWidth > 0
-        ? videoEl.videoHeight / videoEl.videoWidth
-        : canvasEl.height / canvasEl.width;
+    // MediaPipe normalizes landmarks by the frame's width and height.
+    const aspect = frameEl.height / frameEl.width;
     const { events, visuals, claps, firstClaps, reels, reelVisual } = tracker.update(
       hands,
       performance.now(),
@@ -228,7 +313,21 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
     return visuals;
   }
 
+  // When MediaPipe returned its results, over the last second, for the
+  // debug panel's frame rate.
+  let resultTimes: number[] = [];
+
+  /** Results per second from MediaPipe, averaged over the last second. */
+  function resultsPerSecond(): number {
+    const now = performance.now();
+    resultTimes.push(now);
+    while (now - resultTimes[0] > 1000) resultTimes.shift();
+    const span = now - resultTimes[0];
+    return span > 0 ? ((resultTimes.length - 1) * 1000) / span : 0;
+  }
+
   function onResults(raw: HandTrackResults) {
+    const fps = resultsPerSecond();
     const results = wholeHands(raw);
     const clutchVisuals = updateGestures(results);
 
@@ -353,11 +452,14 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
           )
           .join("<br>");
     }
+    if (model.get("debug")) {
+      debugInfo.innerHTML = `<tt>${fps.toFixed(0)}</tt> fps<br>` + debugInfo.innerHTML;
+    }
   }
 
   let disposed = false;
   let mp: MediaPipe;
-  let camera: CameraUtils.Camera | undefined;
+  let stream: MediaStream | undefined;
 
   async function start() {
     debugInfo.style.display = "block";
@@ -382,17 +484,44 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
 
     hands.onResults(onResults);
 
-    camera = new mp.Camera(videoEl, {
-      // camera_utils only asks for the next frame once this resolves: if it
-      // rejects (an error in onResults, say), the preview and gestures
-      // freeze for good. Log it and carry on instead.
-      onFrame: () =>
-        hands.send({ image: videoEl }).catch((err) => console.error("handwave:", err)),
-      width: model.get("width"),
-      height: model.get("height"),
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: trackingSize().width } },
     });
-
-    await camera.start();
+    if (disposed) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const track = stream.getVideoTracks()[0];
+    const size = trackingSize();
+    await requestFrameSize(track, size.width, size.height);
+    videoEl.srcObject = stream;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    await videoEl.play();
+    // Send each new camera frame, once MediaPipe is done with the last. Only
+    // new ones: the display usually repaints faster than the camera
+    // delivers (90+ times a second against 30), and detecting the same
+    // frame again is wasted CPU and battery. If a send rejects (an error in
+    // onResults, say), log it and carry on, so the preview and gestures
+    // don't freeze for good.
+    const nextFrame = (callback: () => void) => {
+      if ("requestVideoFrameCallback" in videoEl) {
+        videoEl.requestVideoFrameCallback(callback);
+      } else {
+        requestAnimationFrame(callback);
+      }
+    };
+    let lastVideoTime = -1;
+    const sendFrames = async () => {
+      if (disposed) return;
+      // Without requestVideoFrameCallback, skip repaints with no new frame.
+      if (videoEl.currentTime !== lastVideoTime && grabFrame()) {
+        lastVideoTime = videoEl.currentTime;
+        await hands.send({ image: frameEl }).catch((err) => console.error("handwave:", err));
+      }
+      nextFrame(sendFrames);
+    };
+    nextFrame(sendFrames);
     model.set("camera_active", true);
     model.save_changes();
   }
@@ -408,17 +537,21 @@ function render({ model, el }: { model: WidgetModel; el: HTMLElement }) {
     debugInfo.style.display = model.get("debug") ? "block" : "none";
   });
 
-  model.on("change:width", () => {
-    canvasEl.width = model.get("width");
-  });
-
-  model.on("change:height", () => {
-    canvasEl.height = model.get("height");
-  });
+  // Frames are cropped and scaled to the new size right away; also ask the
+  // camera for a mode that suits it.
+  const refitCamera = () => {
+    const track = stream?.getVideoTracks()[0];
+    if (!track) return;
+    const size = trackingSize();
+    requestFrameSize(track, size.width, size.height);
+  };
+  model.on("change:resolution", refitCamera);
+  model.on("change:width", refitCamera);
+  model.on("change:height", refitCamera);
 
   return () => {
     disposed = true;
-    camera?.stop();
+    stream?.getTracks().forEach((t) => t.stop());
     model.set("camera_active", false);
     model.save_changes();
   };

@@ -56,7 +56,6 @@ def _(napari, qt_pump):
 
 @app.cell
 def _(math, np, viewer):
-    ASPECT = 240 / 320  # widget height / width, to put pinch y in frame widths
     GRAB_GAIN = 3  # canvas widths panned per frame width of two-pinch movement
     AIM_GAIN = 1.5  # how far the data turns per turn of the fist
     DIAL_DEGREES = 1.5  # how far to twist a claw to step one z slice (2D view)
@@ -214,20 +213,21 @@ def _(math, np, viewer):
         viewer.dims.set_current_step(axis, min(last, max(0, step)))
 
 
-    def pinch(event):
+    def pinch(event, aspect):
         """
         Both hands pinching, like two fingers on a trackpad: move them together
-        to drag, spread or bring together to zoom, turn to roll.
+        to drag, spread or bring together to zoom, turn to roll. `aspect` is the
+        video's height / width, to put pinch y in frame widths like dy.
         """
         if event.type == "start":
-            pinches[event.hand] = (event.x, event.y * ASPECT)
+            pinches[event.hand] = (event.x, event.y * aspect)
             return
         if event.type == "end":
             pinches.pop(event.hand, None)
             return
         # Track each pinch by adding up its movement, so nothing jumps.
         before = dict(pinches)
-        hx, hy = pinches.get(event.hand, (event.x, event.y * ASPECT))
+        hx, hy = pinches.get(event.hand, (event.x, event.y * aspect))
         pinches[event.hand] = (hx + event.dx, hy + event.dy)
         if len(before) != 2:
             return
@@ -269,12 +269,12 @@ def _(math, np, viewer):
         viewer.reset_view()
 
 
-    def drive_napari(event):
+    def drive_napari(event, widget):
         # Finger guns do nothing for now.
         if event.gesture == "fist":
             aim(event)
         elif event.gesture == "pinch":
-            pinch(event)
+            pinch(event, widget.frame_height / widget.frame_width)
         elif event.gesture == "claw":
             dial(event)
 
@@ -283,8 +283,8 @@ def _(math, np, viewer):
 
 @app.cell
 def _(HandwaveWidget, drive_napari, mo, reset_view, step_channel):
-    handwave_widget = HandwaveWidget(max_num_hands=2, width=640, height=480, debug=True)
-    handwave_widget.on_clutch(drive_napari)
+    handwave_widget = HandwaveWidget(max_num_hands=2, width=640, debug=True)
+    handwave_widget.on_clutch(lambda event: drive_napari(event, handwave_widget))
     handwave_widget.on_clap(reset_view)
     handwave_widget.on_reel(step_channel)
     widget = mo.ui.anywidget(handwave_widget)

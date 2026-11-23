@@ -122,7 +122,8 @@ class HandwaveWidget(anywidget.AnyWidget):
     precision = traitlets.Int(3).tag(sync=True)
     debug = traitlets.Bool(False).tag(sync=True)
     width = traitlets.Int(640).tag(sync=True)
-    height = traitlets.Int(480).tag(sync=True)
+    height = traitlets.Int(None, allow_none=True).tag(sync=True)
+    resolution = traitlets.Enum(["low", "high"], "low").tag(sync=True)
     pinch_engage_threshold = traitlets.Float(0.25).tag(sync=True)
     pinch_release_threshold = traitlets.Float(0.4).tag(sync=True)
 
@@ -134,6 +135,11 @@ class HandwaveWidget(anywidget.AnyWidget):
 
     is_tracking = traitlets.Bool(False).tag(sync=True)
     camera_active = traitlets.Bool(False).tag(sync=True)
+    frame_width = traitlets.Int(0).tag(sync=True)
+    """Width of the frames hand tracking sees, in pixels (0 until the camera starts).
+    Set by `resolution`, not `width`."""
+    frame_height = traitlets.Int(0).tag(sync=True)
+    """Height of the frames hand tracking sees, in pixels (0 until the camera starts)."""
     clutched_hands = traitlets.List(traitlets.Unicode(), []).tag(sync=True)
 
     _esm = bundler_output_dir / "widget.js"
